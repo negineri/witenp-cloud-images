@@ -425,11 +425,12 @@ def main():
     if not args.out:
         parser.error("--out が要る")
 
-    out = Path(args.out)
+    # 確認の上書きディスクは元のイメージを絶対パスで指す (相対だと上書きの場所から解決される)
+    out = Path(args.out).resolve()
     if out.exists() and any(out.iterdir()):
         raise RuntimeError(f"{out} が空でない")
     out.mkdir(parents=True, exist_ok=True)
-    work = Path(args.work) / recipe.name
+    work = Path(args.work).resolve() / recipe.name
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
