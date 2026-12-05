@@ -1,0 +1,61 @@
+#!/bin/sh
+# 起動のたびに、Proxmox VE が前提にするネットワークの設定を整える
+# (Debian 13 + PVE の cloud image。witenp-pve-network.service が動かす)。
+#
+# 1. /etc/hosts でホスト名を既定経路の IPv4 アドレスへ向ける。
+#    PVE はホスト名がループバックでないアドレスに引けることを求め、引けないと
+#    pve-cluster が起動しない。cloud-init は起動のたびに /etc/hosts を書き直して
+#    ホスト名を 127.0.1.1 に向けるので (Proxmox が渡す user-data は manage_etc_hosts: true)、
+#    その後で毎回向け直す。アドレスは DHCP で変わることもあるので、固定値を焼き込まない
+# 2. /etc/resolv.conf がまだ空なら、cloud-init が書いた ifupdown の設定
+#    (dns-nameservers / dns-search) から作る。ifupdown2 は DNS の設定を反映しないため。
+#    一度書いた後は触らない (PVE の画面の DNS の設定が /etc/resolv.conf を書く)
+set -eu
+
+ip=""
+for _ in $(seq 1 30); do
+	ip=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+	[ -n "$ip" ] && break
+	sleep 1
+done
+
+if [ -n "$ip" ]; then
+	short=$(hostname -s)
+	fqdn=$(hostname -f 2>/dev/null || true)
+	[ -n "$fqdn" ] || fqdn=$short
+	names=$fqdn
+	[ "$fqdn" = "$short" ] || names="$fqdn $short"
+
+	# ホスト名を含む行 (127.0.1.1 など) を除き、localhost の行の直後にアドレスの行を置く
+	tmp=$(mktemp /etc/hosts.XXXXXX)
+	awk -v s="$short" -v f="$fqdn" -v line="$ip $names" '
+		{
+			keep = 1
+			for (i = 2; i <= NF; i++) if ($i == s || $i == f) keep = 0
+			if (keep) print
+			if (!done && $1 == "127.0.0.1") { print line; done = 1 }
+		}
+		END { if (!done) print line }
+	' /etc/hosts >"$tmp"
+	chmod 644 "$tmp"
+	mv "$tmp" /etc/hosts
+	echo "/etc/hosts: $ip $names"
+else
+	echo "IPv4 の既定経路が無いので /etc/hosts は変えない" >&2
+fi
+
+# DHCP のときは dhclient が /etc/resolv.conf を書くので、nameserver があれば何もしない
+if ! grep -qs '^nameserver' /etc/resolv.conf; then
+	servers=$(sed -n 's/^[[:space:]]*dns-nameservers[[:space:]]//p' /etc/network/interfaces.d/* 2>/dev/null | tr -s ' \n' ' ')
+	search=$(sed -n 's/^[[:space:]]*dns-search[[:space:]]//p' /etc/network/interfaces.d/* 2>/dev/null | tr -s ' \n' ' ')
+	if [ -n "${servers% }" ]; then
+		tmp=$(mktemp /etc/resolv.conf.XXXXXX)
+		{
+			[ -z "${search% }" ] || echo "search ${search% }"
+			for s in $servers; do echo "nameserver $s"; done
+		} >"$tmp"
+		chmod 644 "$tmp"
+		mv "$tmp" /etc/resolv.conf
+		echo "/etc/resolv.conf: nameserver ${servers% }"
+	fi
+fi

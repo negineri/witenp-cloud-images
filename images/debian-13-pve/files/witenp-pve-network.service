@@ -1,0 +1,16 @@
+# Debian 13 + PVE の cloud image に入れる unit。cloud-init がネットワークと /etc/hosts を
+# 設定した後、pve-cluster と cloud-init の後半 (user-data の packages など) より前に、
+# /etc/hosts と /etc/resolv.conf を PVE が前提にする形に整える
+[Unit]
+Description=Adjust /etc/hosts and /etc/resolv.conf for Proxmox VE after cloud-init
+Wants=network-online.target
+After=network-online.target cloud-init-network.service cloud-init.service
+Before=pve-cluster.service cloud-config.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/witenp-pve-network
+
+[Install]
+WantedBy=multi-user.target pve-cluster.service
